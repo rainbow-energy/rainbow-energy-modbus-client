@@ -33,6 +33,10 @@ with ModbusReader.tcp(host="modbus-gateway.example", port=502) as reader:
 `poll()` / `run()`; write targets are looked up from the profile by key and
 do not need to be in that list.
 
+By default `write()` settles briefly, reads each key back, and retries up to
+three times if the decoded value did not stick (`verify=True`, `attempts=3`,
+`settle=0.2`). Pass `verify=False` to skip confirmation.
+
 ```python
 with ModbusReader.tcp(host="modbus-gateway.example", port=502) as reader:
     client = Client(reader, profile, keys=keys)
@@ -52,7 +56,7 @@ Supported write shapes follow the profile definition:
 - `time` (`H:MM`) and `datetime` (`YYYY-MM-DD H:MM:SS`)
 
 `write()` raises `ClientError` and preserves causes such as
-`RegisterWriteError`, `RegisterReadError` (bitmask RMW), `EncodeError`,
+`RegisterWriteError`, `RegisterReadError` (bitmask RMW / verify), `EncodeError`,
 `KeyError`, or `ValueError`.
 
 ## Repeated polling
@@ -135,7 +139,8 @@ Use `--tcp-port` when the Modbus TCP port is not `502`. Output is one
 `key<TAB>value<TAB>unit` line per measurement. Exit codes: `0` success,
 `1` poll failure, `2` profile load error.
 
-Write named `access: write` keys once with `--set KEY=VALUE` (repeatable):
+Write named `access: write` keys once with `--set KEY=VALUE` (repeatable).
+Writes are verified by default; pass `--no-verify` to skip read-back:
 
 ```bash
 rainbow-energy-modbus-client write \
@@ -147,6 +152,7 @@ rainbow-energy-modbus-client write \
 rainbow-energy-modbus-client write \
   --profile path/to/sunsynk_8k_sg05lp1.yaml \
   --set prog1_time=1:30 \
+  --no-verify \
   --serial /dev/ttyUSB0
 ```
 
