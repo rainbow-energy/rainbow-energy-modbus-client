@@ -17,14 +17,27 @@ class FakeReader:
         self.values = values
         self.request: tuple[str, int, int] | None = None
         self.writes: list[tuple[int, tuple[int, ...]]] = []
+        self.memory: dict[int, int] = {}
+        self.reads = 0
+        self.stale_reads = 0
 
     def read_holding_registers(self, start_address: int, count: int) -> RegisterData:
-        """Record a holding-register request and return canned values."""
+        """Record a holding-register request; echo writes unless still stale."""
         self.request = ("holding", start_address, count)
+        self.reads += 1
+        if self.stale_reads > 0:
+            self.stale_reads -= 1
+            values = tuple(0 for _ in range(count))
+        elif any(start_address + offset in self.memory for offset in range(count)):
+            values = tuple(
+                self.memory.get(start_address + offset, 0) for offset in range(count)
+            )
+        else:
+            values = self.values
         return RegisterData(
             device_id=1,
             start_address=start_address,
-            values=self.values,
+            values=values,
         )
 
     def read_input_registers(self, start_address: int, count: int) -> RegisterData:
@@ -39,8 +52,11 @@ class FakeReader:
     def write_holding_registers(
         self, start_address: int, values: tuple[int, ...] | list[int]
     ) -> None:
-        """Record a holding-register write."""
-        self.writes.append((start_address, tuple(values)))
+        """Record a holding-register write and remember words for verify."""
+        words = tuple(values)
+        self.writes.append((start_address, words))
+        for offset, word in enumerate(words):
+            self.memory[start_address + offset] = word
 
 
 def test_client_poll_reads_configured_keys():
@@ -261,9 +277,8 @@ def test_client_run_with_no_iteration_limit():
 # ---------------------------------------------------------------------------
 
 
-def test_client_write_encodes_and_writes_register():
-    """Write a configured writable register through the client API."""
-    profile = make_profile(
+def _write_profile():
+    return make_profile(
         registers=(
             make_register(
                 key="battery_shutdown_capacity",
@@ -274,12 +289,52 @@ def test_client_write_encodes_and_writes_register():
             make_register(key="battery_soc", address=184),
         )
     )
-    reader = FakeReader()
-    client = Client(reader, profile, keys=("battery_soc",))
 
-    client.write({"battery_shutdown_capacity": 20})
+
+def test_client_write_verifies_by_reading_back():
+    """Default write confirms the register holds the encoded value."""
+    reader = FakeReader()
+    client = Client(reader, _write_profile(), keys=("battery_soc",))
+
+    client.write({"battery_shutdown_capacity": 20}, settle=0)
 
     assert reader.writes == [(217, (20,))]
+    assert reader.request == ("holding", 217, 1)
+
+
+def test_client_write_retries_until_read_back_matches():
+    """Retry the write when the first read-back does not match."""
+    reader = FakeReader()
+    reader.stale_reads = 1
+    client = Client(reader, _write_profile(), keys=("battery_soc",))
+
+    client.write({"battery_shutdown_capacity": 20}, settle=0)
+
+    assert len(reader.writes) == 2
+    assert reader.reads == 2
+
+
+def test_client_write_raises_when_verify_exhausted():
+    """Fail after attempts when the read-back never matches."""
+    reader = FakeReader()
+    reader.stale_reads = 99
+    client = Client(reader, _write_profile(), keys=("battery_soc",))
+
+    with pytest.raises(ClientError, match="write not confirmed"):
+        client.write({"battery_shutdown_capacity": 20}, settle=0, attempts=3)
+
+    assert len(reader.writes) == 3
+
+
+def test_client_write_skips_read_back_when_verify_disabled():
+    """Skip confirmation reads when verify is false."""
+    reader = FakeReader()
+    client = Client(reader, _write_profile(), keys=("battery_soc",))
+
+    client.write({"battery_shutdown_capacity": 20}, verify=False)
+
+    assert reader.writes == [(217, (20,))]
+    assert reader.request is None
 
 
 def test_client_write_wraps_encode_error():
@@ -288,6 +343,6 @@ def test_client_write_wraps_encode_error():
     client = Client(FakeReader(), profile, keys=("battery_soc",))
 
     with pytest.raises(ClientError, match="failed to write measurements") as raised:
-        client.write({"battery_soc": 50})
+        client.write({"battery_soc": 50}, verify=False)
 
     assert isinstance(raised.value.__cause__, EncodeError)
