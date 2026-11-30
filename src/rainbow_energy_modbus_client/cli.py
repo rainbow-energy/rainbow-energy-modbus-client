@@ -37,6 +37,8 @@ def run_write(
     profile_path: str,
     values: Mapping[str, WriteValue],
     transport: RegisterTransport,
+    *,
+    verify: bool = True,
 ) -> int:
     """Write named profile values once and print confirmation lines."""
     try:
@@ -48,7 +50,7 @@ def run_write(
     try:
         # Poll keys are unused for write; pass write targets for Client init.
         client = Client(transport, profile, keys=tuple(values))
-        client.write(values)
+        client.write(values, verify=verify)
     except (ClientError, ValueError, KeyError) as error:
         print(f"write error: {error}", file=sys.stderr)
         return 1
@@ -161,6 +163,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="KEY=VALUE",
         help="Writable key and value (repeat for multiple keys)",
     )
+    write.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Skip post-write read-back confirmation",
+    )
     _add_transport_arguments(write)
     return parser
 
@@ -184,5 +191,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_check_profile(args.profile)
     with _open_reader(args) as reader:
         if args.command == "write":
-            return run_write(args.profile, dict(args.sets), reader)
+            return run_write(
+                args.profile,
+                dict(args.sets),
+                reader,
+                verify=not args.no_verify,
+            )
         return run_poll(args.profile, args.keys, reader)

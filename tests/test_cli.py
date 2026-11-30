@@ -19,13 +19,20 @@ class FakeReader:
         """Store values returned by the next read."""
         self.values = values
         self.writes: list[tuple[int, tuple[int, ...]]] = []
+        self.memory: dict[int, int] = {}
 
     def read_holding_registers(self, start_address: int, count: int) -> RegisterData:
-        """Return canned holding-register values."""
+        """Return written words when present, otherwise canned values."""
+        if any(start_address + offset in self.memory for offset in range(count)):
+            values = tuple(
+                self.memory.get(start_address + offset, 0) for offset in range(count)
+            )
+        else:
+            values = self.values
         return RegisterData(
             device_id=1,
             start_address=start_address,
-            values=self.values,
+            values=values,
         )
 
     def read_input_registers(self, start_address: int, count: int) -> RegisterData:
@@ -39,8 +46,11 @@ class FakeReader:
     def write_holding_registers(
         self, start_address: int, values: tuple[int, ...] | list[int]
     ) -> None:
-        """Record a holding-register write."""
-        self.writes.append((start_address, tuple(values)))
+        """Record a holding-register write and remember words for verify."""
+        words = tuple(values)
+        self.writes.append((start_address, words))
+        for offset, word in enumerate(words):
+            self.memory[start_address + offset] = word
 
 
 _MINIMAL_PROFILE = """
@@ -222,6 +232,46 @@ def test_run_write_encodes_and_writes_value(capsys, tmp_path):
         str(profile_path),
         {"battery_shutdown_capacity": 20},
         reader,
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert reader.writes == [(217, (20,))]
+    assert captured.out.strip() == "wrote\tbattery_shutdown_capacity\t20"
+
+
+def test_cli_write_no_verify_skips_read_back(monkeypatch, capsys, tmp_path):
+    """--no-verify writes without requiring a matching read-back."""
+    profile_path = tmp_path / "profile.yaml"
+    profile_path.write_text(_MINIMAL_PROFILE, encoding="utf-8")
+
+    class ContextFakeReader(FakeReader):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        def read_holding_registers(self, start_address: int, count: int) -> RegisterData:
+            raise AssertionError("verify read should be skipped")
+
+    reader = ContextFakeReader()
+    monkeypatch.setattr(
+        "rainbow_energy_modbus_client.cli.ModbusReader.tcp",
+        lambda **kwargs: reader,
+    )
+
+    exit_code = main(
+        [
+            "write",
+            "--profile",
+            str(profile_path),
+            "--set",
+            "battery_shutdown_capacity=20",
+            "--no-verify",
+            "--tcp",
+            "modbus.example",
+        ]
     )
     captured = capsys.readouterr()
 
