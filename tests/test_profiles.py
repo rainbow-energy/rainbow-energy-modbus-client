@@ -5,10 +5,12 @@ from unittest.mock import mock_open, patch
 
 import pytest
 
+from factories import make_profile, make_register
 from rainbow_energy_modbus_client.profiles import (
     ProfileError,
     _validate_register_range,
     build_device_profile,
+    keys_for_poll_group,
     load_profile,
 )
 
@@ -57,6 +59,43 @@ registers:
     assert profile.model == "Example 8K"
     assert len(profile.registers) == 1
     assert profile.registers[0].key == "battery_soc"
+
+
+def test_load_profile_keeps_explicit_poll_group():
+    """Keep an explicit poll_group from the profile YAML."""
+    profile = load_valid_profile(register_overrides={"poll_group": "background"})
+
+    assert profile.registers[0].poll_group == "background"
+
+
+def test_load_profile_defaults_poll_group_to_live():
+    """Treat omitted poll_group as live."""
+    profile = load_valid_profile()
+
+    assert profile.registers[0].poll_group == "live"
+
+
+def test_load_profile_rejects_unknown_poll_group():
+    """Reject poll_group values outside live and background."""
+    with pytest.raises(
+        ProfileError,
+        match="poll_group: .* is not one of",
+    ):
+        load_valid_profile(register_overrides={"poll_group": "fast"})
+
+
+def test_keys_for_poll_group_returns_matching_keys():
+    """Select register keys that belong to one poll group."""
+    profile = make_profile(
+        registers=(
+            make_register(key="battery_soc", address=184),
+            make_register(key="sell_power", address=143, poll_group="background"),
+            make_register(key="grid_power", address=169),
+        )
+    )
+
+    assert keys_for_poll_group(profile, "live") == ("battery_soc", "grid_power")
+    assert keys_for_poll_group(profile, "background") == ("sell_power",)
 
 
 def test_load_profile_wraps_invalid_yaml():
