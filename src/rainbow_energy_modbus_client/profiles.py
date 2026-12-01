@@ -142,6 +142,10 @@ _REGISTER_SCHEMA = {
             "type": "string",
             "enum": ["read", "write"],
         },
+        "poll_group": {
+            "type": "string",
+            "enum": ["live", "background"],
+        },
         "word_order": {},
         "address": {
             "type": "integer",
@@ -364,6 +368,7 @@ class RegisterDefinition:
     sources: tuple[MathSource, ...] | None = None
     no_negative: bool = False
     absolute: bool = False
+    poll_group: str = "live"
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +378,15 @@ class DeviceProfile:
     manufacturer: str
     model: str
     registers: tuple[RegisterDefinition, ...]
+
+
+def keys_for_poll_group(profile: DeviceProfile, poll_group: str) -> tuple[str, ...]:
+    """Return register keys assigned to *poll_group*."""
+    return tuple(
+        register.key
+        for register in profile.registers
+        if register.poll_group == poll_group
+    )
 
 
 def _schema_error(scope: str, error: ValidationError) -> ProfileError:

@@ -85,6 +85,7 @@ Also require `function`, `scale`, and exactly one of `address` or `addresses`:
 | `options` | Optional; map integer → label string |
 | `binary` | Optional; `true` → nonzero (after mask) is `True` |
 | `bits` | Required for `fault`; map 1-based bit index → label string |
+| `poll_group` | Optional; `live` (default) or `background`. Live keys are polled on the fast interval; background keys (settings, identity) on a slower one |
 
 Decode order for leaf registers: **bitmask → typed raw → options or binary or
 (scale then offset)**.
