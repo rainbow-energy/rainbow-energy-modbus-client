@@ -7,6 +7,7 @@ import pytest
 
 from rainbow_energy_modbus_client.profiles import (
     ProfileError,
+    _validate_register_range,
     build_device_profile,
     load_profile,
 )
@@ -788,6 +789,103 @@ def test_load_profile_supports_little_word_order():
     assert profile.registers[0].word_order == "little"
 
 
+def test_load_profile_supports_non_contiguous_addresses():
+    """Load a multi-word value from a sparse address list."""
+    profile = load_valid_profile(
+        register_overrides={
+            "address": _DELETE,
+            "addresses": [78, 80],
+            "data_type": "uint32",
+            "count": 2,
+            "word_order": "little",
+        }
+    )
+
+    assert profile.registers[0].address is None
+    assert profile.registers[0].addresses == (78, 80)
+    assert profile.registers[0].count == 2
+
+
+def test_load_profile_rejects_address_with_addresses():
+    """Reject leaves that set both address and addresses."""
+    with pytest.raises(ProfileError, match="profile registers.0"):
+        load_valid_profile(
+            register_overrides={
+                "addresses": [78, 80],
+                "data_type": "uint32",
+                "count": 2,
+                "word_order": "little",
+            }
+        )
+
+
+def test_build_device_profile_allows_address_in_sparse_gap():
+    """Allow a single-word leaf in the hole between sparse addresses."""
+    sparse = {
+        "key": "total_grid_import",
+        "name": "Total Grid Import",
+        "addresses": [78, 80],
+        "function": "holding",
+        "data_type": "uint32",
+        "count": 2,
+        "word_order": "little",
+        "scale": 0.1,
+        "unit": "kWh",
+        "access": "read",
+    }
+    hole = {
+        "key": "grid_frequency",
+        "name": "Grid Frequency",
+        "address": 79,
+        "function": "holding",
+        "data_type": "uint16",
+        "count": 1,
+        "scale": 0.01,
+        "unit": "Hz",
+        "access": "read",
+    }
+
+    profile = load_valid_profile(profile_overrides={"registers": [sparse, hole]})
+
+    assert [register.key for register in profile.registers] == [
+        "total_grid_import",
+        "grid_frequency",
+    ]
+
+
+def test_build_device_profile_rejects_overlap_with_sparse_address():
+    """Reject a leaf that claims one word from a sparse address list."""
+    sparse = {
+        "key": "total_grid_import",
+        "name": "Total Grid Import",
+        "addresses": [78, 80],
+        "function": "holding",
+        "data_type": "uint32",
+        "count": 2,
+        "word_order": "little",
+        "scale": 0.1,
+        "unit": "kWh",
+        "access": "read",
+    }
+    conflict = {
+        "key": "other",
+        "name": "Other",
+        "address": 78,
+        "function": "holding",
+        "data_type": "uint16",
+        "count": 1,
+        "scale": 1,
+        "unit": "",
+        "access": "read",
+    }
+
+    with pytest.raises(
+        ProfileError,
+        match="overlapping register addresses: total_grid_import and other",
+    ):
+        load_valid_profile(profile_overrides={"registers": [sparse, conflict]})
+
+
 def test_load_profile_requires_word_order_for_uint32():
     """Require word order for unsigned 32-bit values."""
     with pytest.raises(
@@ -1119,12 +1217,25 @@ def test_load_profile_rejects_non_string_data_type():
 
 
 def test_load_profile_rejects_missing_address():
-    """Reject a register definition without an address."""
+    """Reject a register definition without address or addresses."""
     with pytest.raises(
         ProfileError,
-        match="profile registers.0: .*address.*required property",
+        match="profile registers.0: .*is not valid under any of the given schemas",
     ):
         load_valid_profile(register_overrides={"address": _DELETE})
+
+
+def test_validate_register_range_rejects_addresses_length_mismatch():
+    """Reject sparse address lists whose length does not match count."""
+    with pytest.raises(ProfileError, match="addresses length must equal count"):
+        _validate_register_range(
+            0,
+            {
+                "data_type": "uint32",
+                "addresses": [78, 80],
+                "count": 1,
+            },
+        )
 
 
 @pytest.mark.parametrize("address", [None, ""])

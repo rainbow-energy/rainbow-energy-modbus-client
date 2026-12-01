@@ -69,14 +69,15 @@ Every register needs:
 
 ### Leaf Modbus registers
 
-Also require `address`, `function`, and `scale`:
+Also require `function`, `scale`, and exactly one of `address` or `addresses`:
 
 | Field | Meaning |
 |-------|---------|
-| `address` | First Modbus address (`0`–`65535`) |
+| `address` | First Modbus address for a contiguous block (`0`–`65535`) |
+| `addresses` | Sparse word list for `uint32` / `int32` / `float32` only (XOR with `address`) |
 | `function` | `holding` or `input` |
 | `scale` | Non-zero multiplier after typed decode (`value = raw * scale`) |
-| `count` | Word count (fixed for most types; required for `string`, `fault`, and `datetime`) |
+| `count` | Word count (fixed for most types; required for `string`, `fault`, and `datetime`; must equal `len(addresses)` when sparse) |
 | `word_order` | `big` or `little` (required for 32-bit types) |
 | `offset` | Optional; applied after scale: `(raw * scale) - offset` |
 | `min` / `max` / `step` | Optional engineering bounds for UIs and write validation |
@@ -91,13 +92,14 @@ Decode order for leaf registers: **bitmask → typed raw → options or binary o
 Encode for writes inverts that path: **options/binary/time/datetime or
 (offset then inverse scale) → words**. Bitmasked writes read the current
 holding word, clear the masked bits, OR in the encoded contribution, then
-write the full word. Only `access: write` holding leaf registers are
-writable; math and `access: read` keys are rejected.
+write the full word. Sparse `addresses` writes map each encoded word onto its
+listed address. Only `access: write` holding leaf registers are writable; math
+and `access: read` keys are rejected.
 
 ### Math registers
 
-Use `data_type: math`. Do **not** set `address`, `function`, `scale`, or
-`count`. Provide `sources` instead (see [Math](#math)).
+Use `data_type: math`. Do **not** set `address`, `addresses`, `function`,
+`scale`, or `count`. Provide `sources` instead (see [Math](#math)).
 
 ## Data types
 
@@ -124,8 +126,12 @@ One register word. `count` must be `1`. No `word_order`.
 Two register words. Require `count: 2` and `word_order: big|little`.
 No `bitmask` (masking multi-word values is not supported).
 
-- `big`: first word is high
-- `little`: first word is low
+- Contiguous: `address` is the first word; `count: 2` covers `address` and
+  `address + 1`
+- Sparse: `addresses: [low_or_high, …]` (exactly two unique ints) instead of
+  `address`; list order is the word order before applying `word_order`
+- `big`: first gathered word is high
+- `little`: first gathered word is low
 - `float32`: IEEE-754; non-finite values raise a decode error
 
 ```yaml
@@ -136,6 +142,17 @@ No `bitmask` (masking multi-word values is not supported).
     data_type: uint32
     count: 2
     word_order: big
+    scale: 0.1
+    unit: kWh
+    access: read
+
+  - key: total_grid_import
+    name: Total Grid Import
+    addresses: [78, 80]
+    function: holding
+    data_type: uint32
+    count: 2
+    word_order: little
     scale: 0.1
     unit: kWh
     access: read
@@ -360,7 +377,6 @@ Decoded `Measurement.value` types by feature:
 
 These appear in some community maps but are not expressible in Rainbow Energy Modbus Client today:
 
-- Non-contiguous multi-register values (for example energy across gaps)
 - Nested math sources
 - Explicit binary `on` values (only nonzero-after-mask)
 
