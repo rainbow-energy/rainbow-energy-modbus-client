@@ -12,6 +12,7 @@ from rainbow_energy_modbus_client.profiles import (
     build_device_profile,
     keys_for_poll_group,
     load_profile,
+    registers_with_aggregate,
 )
 
 _DELETE = object()
@@ -96,6 +97,44 @@ def test_keys_for_poll_group_returns_matching_keys():
 
     assert keys_for_poll_group(profile, "live") == ("battery_soc", "grid_power")
     assert keys_for_poll_group(profile, "background") == ("sell_power",)
+
+
+def test_load_profile_keeps_explicit_aggregate():
+    """Keep an explicit aggregate mode from the profile YAML."""
+    profile = load_valid_profile(register_overrides={"aggregate": "sum"})
+
+    assert profile.registers[0].aggregate == "sum"
+
+
+def test_load_profile_defaults_aggregate_to_none():
+    """Treat omitted aggregate as not participating in site totals."""
+    profile = load_valid_profile()
+
+    assert profile.registers[0].aggregate is None
+
+
+def test_load_profile_rejects_unknown_aggregate():
+    """Reject aggregate values outside sum and mean."""
+    with pytest.raises(
+        ProfileError,
+        match="aggregate: .* is not one of",
+    ):
+        load_valid_profile(register_overrides={"aggregate": "max"})
+
+
+def test_registers_with_aggregate_returns_flagged_registers():
+    """Return only registers that declare an aggregate mode."""
+    profile = make_profile(
+        registers=(
+            make_register(key="battery_soc", address=184, aggregate="mean"),
+            make_register(key="serial", address=1),
+            make_register(key="pv_power", address=186, aggregate="sum"),
+        )
+    )
+
+    keyed = {register.key: register.aggregate for register in registers_with_aggregate(profile)}
+
+    assert keyed == {"battery_soc": "mean", "pv_power": "sum"}
 
 
 def test_load_profile_wraps_invalid_yaml():
