@@ -146,6 +146,10 @@ _REGISTER_SCHEMA = {
             "type": "string",
             "enum": ["live", "background"],
         },
+        "aggregate": {
+            "type": "string",
+            "enum": ["sum", "mean"],
+        },
         "word_order": {},
         "address": {
             "type": "integer",
@@ -369,6 +373,7 @@ class RegisterDefinition:
     no_negative: bool = False
     absolute: bool = False
     poll_group: str = "live"
+    aggregate: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,6 +391,13 @@ def keys_for_poll_group(profile: DeviceProfile, poll_group: str) -> tuple[str, .
         register.key
         for register in profile.registers
         if register.poll_group == poll_group
+    )
+
+
+def registers_with_aggregate(profile: DeviceProfile) -> tuple[RegisterDefinition, ...]:
+    """Return registers that participate in site-level totals."""
+    return tuple(
+        register for register in profile.registers if register.aggregate is not None
     )
 
 

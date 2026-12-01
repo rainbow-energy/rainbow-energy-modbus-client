@@ -86,6 +86,7 @@ Also require `function`, `scale`, and exactly one of `address` or `addresses`:
 | `binary` | Optional; `true` → nonzero (after mask) is `True` |
 | `bits` | Required for `fault`; map 1-based bit index → label string |
 | `poll_group` | Optional; `live` (default) or `background`. Live keys are polled on the fast interval; background keys (settings, identity) on a slower one |
+| `aggregate` | Optional; `sum` or `mean`. When set, publishers include this key under a site `total` namespace across inverters (sum powers/energy; mean SoC). Omit to exclude from totals |
 
 Decode order for leaf registers: **bitmask → typed raw → options or binary or
 (scale then offset)**.
