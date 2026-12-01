@@ -148,6 +148,17 @@ _REGISTER_SCHEMA = {
             "minimum": 0,
             "maximum": _MAX_MODBUS_ADDRESS,
         },
+        "addresses": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "uniqueItems": True,
+            "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": _MAX_MODBUS_ADDRESS,
+            },
+        },
         "data_type": {
             "type": "string",
             "enum": list(_DATA_TYPE_COUNTS),
@@ -196,7 +207,22 @@ _REGISTER_SCHEMA = {
         _if_data_type(
             {"not": {"const": "math"}},
             {
-                "required": ["address", "function", "scale"],
+                "required": ["function", "scale"],
+                "oneOf": [
+                    {
+                        "required": ["address"],
+                        **_forbid("addresses"),
+                    },
+                    {
+                        "required": ["addresses"],
+                        "properties": {
+                            "data_type": {
+                                "enum": ["uint32", "int32", "float32"],
+                            },
+                        },
+                        **_forbid("address"),
+                    },
+                ],
                 **_forbid("sources", "no_negative", "absolute"),
             },
         ),
@@ -252,6 +278,7 @@ _REGISTER_SCHEMA = {
                 "required": ["sources"],
                 **_forbid(
                     "address",
+                    "addresses",
                     "function",
                     "scale",
                     "count",
@@ -321,6 +348,7 @@ class RegisterDefinition:
     unit: str
     access: str
     address: int | None = None
+    addresses: tuple[int, ...] | None = None
     function: str | None = None
     scale: float | None = None
     count: int = 1
@@ -358,12 +386,19 @@ def _validate_register_range(index: int, register_data: Mapping) -> None:
     """Validate a register range that JSON Schema cannot express."""
     if register_data["data_type"] == "math":
         return
-    address = cast(int, register_data["address"])
     count = cast(int, register_data.get("count", 1))
-    if address + count - 1 > _MAX_MODBUS_ADDRESS:
-        raise ProfileError(
-            f"register {index} range exceeds address {_MAX_MODBUS_ADDRESS}"
-        )
+    if "addresses" in register_data:
+        addresses = cast(list[int], register_data["addresses"])
+        if len(addresses) != count:
+            raise ProfileError(
+                f"register {index} addresses length must equal count ({count})"
+            )
+    else:
+        address = cast(int, register_data["address"])
+        if address + count - 1 > _MAX_MODBUS_ADDRESS:
+            raise ProfileError(
+                f"register {index} range exceeds address {_MAX_MODBUS_ADDRESS}"
+            )
     if "min" in register_data and "max" in register_data:
         minimum = cast(float, register_data["min"])
         maximum = cast(float, register_data["max"])
@@ -407,6 +442,21 @@ def _normalize_sources(register_data: dict[str, Any]) -> None:
     )
 
 
+def _normalize_addresses(register_data: dict[str, Any]) -> None:
+    """Convert a sparse address list into a tuple."""
+    if "addresses" not in register_data:
+        return
+    register_data["addresses"] = tuple(register_data["addresses"])
+
+
+def _claimed_addresses(register: RegisterDefinition) -> tuple[int, ...]:
+    """Return Modbus addresses occupied by one leaf register."""
+    if register.addresses is not None:
+        return register.addresses
+    assert register.address is not None
+    return tuple(register.address + offset for offset in range(register.count))
+
+
 def _load_register(index: int, register_data: Mapping) -> RegisterDefinition:
     """Load and validate one register definition."""
     _validate_register_range(index, register_data)
@@ -414,6 +464,7 @@ def _load_register(index: int, register_data: Mapping) -> RegisterDefinition:
     _normalize_options(data)
     _normalize_bits(index, data)
     _normalize_sources(data)
+    _normalize_addresses(data)
     return RegisterDefinition(**data)
 
 
@@ -455,10 +506,8 @@ def _validate_no_address_overlap(
     for register in registers:
         if register.data_type == "math":
             continue
-        assert register.address is not None
         assert register.function is not None
-        for offset in range(register.count):
-            address = register.address + offset
+        for address in _claimed_addresses(register):
             space = (register.function, address)
             claims = occupied.setdefault(space, [])
             for existing_key, existing_mask in claims:

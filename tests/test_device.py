@@ -1,5 +1,7 @@
 """Test fetching and decoding profile measurements."""
 
+from unittest.mock import patch
+
 import pytest
 
 from factories import make_profile, make_register
@@ -78,6 +80,31 @@ def test_read_measurement_fetches_and_decodes_holding_register():
 
     assert reader.request == ("holding", 184, 1)
     assert measurement.value == 85
+
+
+def test_read_measurement_gathers_non_contiguous_addresses():
+    """Read a uint32 whose words skip a hole in the address space."""
+    profile = make_profile(
+        registers=(
+            make_register(
+                key="total_grid_import",
+                address=None,
+                addresses=(78, 80),
+                data_type="uint32",
+                count=2,
+                word_order="little",
+                scale=0.1,
+                unit="kWh",
+            ),
+        )
+    )
+    # Batch spans 78..80; gather words at 78 and 80 only.
+    reader = FakeReader(values=(100, 0, 2))
+
+    measurement = read_measurement(reader, profile, "total_grid_import")
+
+    assert reader.request == ("holding", 78, 3)
+    assert measurement.value == pytest.approx(13117.2)
 
 
 def test_read_measurement_fetches_and_decodes_input_register():
@@ -341,6 +368,55 @@ def test_write_measurements_encodes_and_writes_uint16():
     write_measurements(reader, profile, {"battery_shutdown_capacity": 20})
 
     assert reader.writes == [(217, (20,))]
+
+
+@patch("rainbow_energy_modbus_client.device.encode_register")
+def test_write_measurements_maps_words_onto_sparse_addresses(mock_encode_register):
+    """Write each encoded word to its listed sparse address."""
+    profile = make_profile(
+        registers=(
+            make_register(
+                key="sparse_setting",
+                address=None,
+                addresses=(78, 80),
+                data_type="uint32",
+                count=2,
+                word_order="little",
+                access="write",
+                scale=1.0,
+            ),
+        )
+    )
+    mock_encode_register.return_value = (100, 2)
+    reader = FakeReader()
+
+    write_measurements(reader, profile, {"sparse_setting": 131172})
+
+    assert reader.writes == [(78, (100,)), (80, (2,))]
+    mock_encode_register.assert_called_once()
+
+
+@patch("rainbow_energy_modbus_client.device.encode_register")
+def test_write_measurements_rejects_sparse_word_count_mismatch(mock_encode_register):
+    """Reject sparse writes when encode returns the wrong number of words."""
+    profile = make_profile(
+        registers=(
+            make_register(
+                key="sparse_setting",
+                address=None,
+                addresses=(78, 80),
+                data_type="uint32",
+                count=2,
+                word_order="little",
+                access="write",
+                scale=1.0,
+            ),
+        )
+    )
+    mock_encode_register.return_value = (100,)
+
+    with pytest.raises(EncodeError, match="word count does not match"):
+        write_measurements(FakeReader(), profile, {"sparse_setting": 1})
 
 
 # ---------------------------------------------------------------------------
