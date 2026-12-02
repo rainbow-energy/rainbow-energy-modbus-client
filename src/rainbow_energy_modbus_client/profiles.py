@@ -48,6 +48,8 @@ _VARIABLE_COUNT = {
     "minimum": 1,
     "maximum": _MAX_BATCH_COUNT,
 }
+# Shared by register `aggregate` and site_totals source `aggregate`.
+_AGGREGATE_MODES = ("sum", "mean", "first")
 
 
 def _forbid(*fields: str) -> dict[str, Any]:
@@ -148,7 +150,7 @@ _REGISTER_SCHEMA = {
         },
         "aggregate": {
             "type": "string",
-            "enum": ["sum", "mean"],
+            "enum": list(_AGGREGATE_MODES),
         },
         "word_order": {},
         "address": {
@@ -340,7 +342,7 @@ _SITE_TOTAL_SCHEMA = {
                     "key": _NON_EMPTY_STRING_SCHEMA,
                     "aggregate": {
                         "type": "string",
-                        "enum": ["sum", "first"],
+                        "enum": list(_AGGREGATE_MODES),
                     },
                 },
             },

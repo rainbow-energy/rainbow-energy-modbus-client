@@ -118,12 +118,51 @@ def test_load_profile_defaults_aggregate_to_none():
 
 
 def test_load_profile_rejects_unknown_aggregate():
-    """Reject aggregate values outside sum and mean."""
+    """Reject aggregate values outside the shared sum/mean/first set."""
     with pytest.raises(
         ProfileError,
         match="aggregate: .* is not one of",
     ):
         load_valid_profile(register_overrides={"aggregate": "max"})
+
+
+def test_load_profile_supports_first_aggregate_on_register():
+    """Allow register aggregate first (same modes as site_totals sources)."""
+    profile = load_valid_profile(register_overrides={"aggregate": "first"})
+
+    assert profile.registers[0].aggregate == "first"
+
+
+def test_build_device_profile_supports_mean_on_site_total_source():
+    """Allow site_totals sources to use mean like register aggregate."""
+    profile = build_device_profile(
+        {
+            "manufacturer": "Example Energy",
+            "model": "Example 8K",
+            "registers": [
+                {
+                    "key": "battery_soc",
+                    "name": "Battery SOC",
+                    "address": 184,
+                    "function": "holding",
+                    "data_type": "uint16",
+                    "scale": 1,
+                    "unit": "%",
+                    "access": "read",
+                },
+            ],
+            "site_totals": [
+                {
+                    "key": "site_soc",
+                    "name": "Site SOC",
+                    "unit": "%",
+                    "sources": [{"key": "battery_soc", "aggregate": "mean"}],
+                }
+            ],
+        }
+    )
+
+    assert profile.site_totals[0].sources[0].aggregate == "mean"
 
 
 def test_registers_with_aggregate_returns_flagged_registers():

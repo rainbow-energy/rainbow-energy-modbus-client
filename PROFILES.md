@@ -61,7 +61,7 @@ site_totals:
 | `manufacturer` | yes | Non-empty string |
 | `model` | yes | Non-empty string |
 | `registers` | yes | Non-empty list of register definitions |
-| `site_totals` | no | Named site-wide totals composed across inverters (see [Site totals](#site-totals)) |
+| `site_totals` | no | Composed site metrics (see [Site rollups](#site-rollups-aggregate-vs-site_totals)) |
 
 Register keys are unique case-insensitively (`Battery_SOC` and `battery_soc` conflict).
 
@@ -96,28 +96,47 @@ Also require `function`, `scale`, and exactly one of `address` or `addresses`:
 | `binary` | Optional; `true` → nonzero (after mask) is `True` |
 | `bits` | Required for `fault`; map 1-based bit index → label string |
 | `poll_group` | Optional; `live` (default) or `background`. Live keys are polled on the fast interval; background keys (settings, identity) on a slower one |
-| `aggregate` | Optional; `sum` or `mean`. When set, publishers include this key under a site `total` namespace across inverters (sum powers/energy; mean SoC). Omit to exclude from totals |
+| `aggregate` | Optional; `sum` or `mean` — see [Site rollups](#site-rollups-aggregate-vs-site_totals) |
 
-## Site totals
+## Site rollups (`aggregate` vs `site_totals`)
 
-Optional top-level `site_totals` define **named site-wide values** the publisher
-computes after polling all inverters. They are published under
-`{mqtt.topic_prefix}/total/{key}` only (not per inverter).
+Both publish under `{mqtt.topic_prefix}/total/…` after each multi-inverter
+poll and share the same rollup modes:
+
+| Mode | Meaning |
+|------|---------|
+| `sum` | Add values across inverters |
+| `mean` | Average across inverters |
+| `first` | First inverter in publisher config order with a numeric reading |
+
+Use the smaller declaration that fits:
+
+| Use | When | Example |
+|-----|------|---------|
+| Register `aggregate` | Same key → `total/<same key>` | `pv_power: aggregate: sum` |
+| Top-level `site_totals` | **New** site key from one or more registers | `site_load_power` = Σ essential + first non-essential |
+
+Prefer register `aggregate` for simple same-key rollups. Use `site_totals`
+when you need a composed name or mixed modes (e.g. shared CT → `first`).
+List the CT-owning inverter first in publisher `inverters:` when using `first`.
+
+### Register `aggregate`
+
+Optional on a register: `sum`, `mean`, or `first` → `total/<same key>`.
+
+### `site_totals`
+
+Optional top-level list. Each entry is published only as `total/<key>`
+(not per inverter). The `key` must not collide with a register key.
+Each source uses the same `sum` / `mean` / `first` modes as register
+`aggregate`; the publisher then adds those source results together.
 
 | Field | Meaning |
 |-------|---------|
-| `key` | Stable machine id (must not collide with a register key) |
+| `key` | New site metric id |
 | `name` | Human-readable label |
 | `unit` | Engineering unit, or `""` when none |
 | `sources` | Non-empty list of `{key, aggregate}` |
-
-Each source `key` must name a register. `aggregate` is:
-
-- `sum` — add that register’s values across inverters in the poll cycle
-- `first` — take the value from the first inverter in publisher config order
-  that produced a numeric reading (put the CT-owning inverter first)
-
-Example: site load without double-counting a shared grid CT:
 
 ```yaml
 site_totals:
