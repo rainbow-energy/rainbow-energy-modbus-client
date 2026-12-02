@@ -45,6 +45,15 @@ model: SYNK-8K-SG05LP1
 registers:
   - key: battery_soc
     # ...
+site_totals:
+  - key: site_load_power
+    name: Site Load Power
+    unit: W
+    sources:
+      - key: essential_power
+        aggregate: sum
+      - key: non_essential_power
+        aggregate: first
 ```
 
 | Field | Required | Meaning |
@@ -52,8 +61,9 @@ registers:
 | `manufacturer` | yes | Non-empty string |
 | `model` | yes | Non-empty string |
 | `registers` | yes | Non-empty list of register definitions |
+| `site_totals` | no | Composed site metrics (see [Site rollups](#site-rollups-aggregate-vs-site_totals)) |
 
-Keys are unique case-insensitively (`Battery_SOC` and `battery_soc` conflict).
+Register keys are unique case-insensitively (`Battery_SOC` and `battery_soc` conflict).
 
 ## Register fields (common)
 
@@ -86,7 +96,61 @@ Also require `function`, `scale`, and exactly one of `address` or `addresses`:
 | `binary` | Optional; `true` → nonzero (after mask) is `True` |
 | `bits` | Required for `fault`; map 1-based bit index → label string |
 | `poll_group` | Optional; `live` (default) or `background`. Live keys are polled on the fast interval; background keys (settings, identity) on a slower one |
-| `aggregate` | Optional; `sum` or `mean`. When set, publishers include this key under a site `total` namespace across inverters (sum powers/energy; mean SoC). Omit to exclude from totals |
+| `aggregate` | Optional; `sum` or `mean` — see [Site rollups](#site-rollups-aggregate-vs-site_totals) |
+
+## Site rollups (`aggregate` vs `site_totals`)
+
+Both publish under `{mqtt.topic_prefix}/total/…` after each multi-inverter
+poll and share the same rollup modes:
+
+| Mode | Meaning |
+|------|---------|
+| `sum` | Add values across inverters |
+| `mean` | Average across inverters |
+| `first` | First inverter in publisher config order with a numeric reading |
+
+Use the smaller declaration that fits:
+
+| Use | When | Example |
+|-----|------|---------|
+| Register `aggregate` | Same key → `total/<same key>` | `pv_power: aggregate: sum` |
+| Top-level `site_totals` | **New** site key from one or more registers | `site_load_power` = Σ essential + first non-essential |
+
+Prefer register `aggregate` for simple same-key rollups. Use `site_totals`
+when you need a composed name or mixed modes (e.g. shared CT → `first`).
+List the CT-owning inverter first in publisher `inverters:` when using `first`.
+
+### Register `aggregate`
+
+Optional on a register: `sum`, `mean`, or `first` → `total/<same key>`.
+
+### `site_totals`
+
+Optional top-level list. Each entry is published only as `total/<key>`
+(not per inverter). The `key` must not collide with a register key.
+Each source uses the same `sum` / `mean` / `first` modes as register
+`aggregate`; the publisher then adds those source results together.
+
+| Field | Meaning |
+|-------|---------|
+| `key` | New site metric id |
+| `name` | Human-readable label |
+| `unit` | Engineering unit, or `""` when none |
+| `sources` | Non-empty list of `{key, aggregate}` |
+
+```yaml
+site_totals:
+  - key: site_load_power
+    name: Site Load Power
+    unit: W
+    sources:
+      - key: essential_power
+        aggregate: sum
+      - key: non_essential_power
+        aggregate: first
+```
+
+Result: `sum(essential_power) + first(non_essential_power)`.
 
 Decode order for leaf registers: **bitmask → typed raw → options or binary or
 (scale then offset)**.
@@ -285,11 +349,13 @@ are decoded). No Modbus address of its own.
 
 Rules:
 
-- Each source `key` must exist and must not itself be `math` (no nesting yet).
+- Each source `key` must exist. Sources may be leaf registers or other `math`
+  keys (nested math). Cyclic math dependencies are rejected at profile load.
 - Result: `sum(source_value * factor)`, then `absolute`, then `no_negative`.
-- When reading a math key, Rainbow Energy Modbus Client expands sources, batches leaf Modbus reads,
-  then combines. Requesting a math key and a source key together reuses one
-  leaf read.
+  Nested math applies each intermediate key’s modifiers before the outer sum.
+- When reading a math key, Rainbow Energy Modbus Client expands sources to
+  leaf Modbus reads (recursively through nested math), then combines.
+  Requesting a math key and a source key together reuses one leaf read.
 
 ## Optional decode modifiers
 
@@ -379,7 +445,6 @@ Decoded `Measurement.value` types by feature:
 
 These appear in some community maps but are not expressible in Rainbow Energy Modbus Client today:
 
-- Nested math sources
 - Explicit binary `on` values (only nonzero-after-mask)
 
 Run `make check-profile PROFILE=path/to/file.yaml` while exploring those gaps.

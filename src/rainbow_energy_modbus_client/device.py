@@ -85,15 +85,41 @@ def _leaf_definitions(
     profile: DeviceProfile,
     definitions: Sequence[RegisterDefinition],
 ) -> tuple[RegisterDefinition, ...]:
-    """Expand math sources into unique leaf register definitions."""
+    """Expand math sources (including nested math) into unique leaf registers."""
     leaves: dict[str, RegisterDefinition] = {}
-    for definition in definitions:
+
+    def add_leaves(definition: RegisterDefinition) -> None:
         if definition.sources is None:
             leaves[definition.key] = definition
-            continue
+            return
         for source in definition.sources:
-            leaves[source.key] = _lookup_register(profile, source.key)
+            add_leaves(_lookup_register(profile, source.key))
+
+    for definition in definitions:
+        add_leaves(definition)
     return tuple(leaves.values())
+
+
+def _ordered_math_definitions(
+    profile: DeviceProfile,
+    definitions: Sequence[RegisterDefinition],
+) -> tuple[RegisterDefinition, ...]:
+    """Return math registers needed for definitions, dependencies first."""
+    ordered: list[RegisterDefinition] = []
+    seen: set[str] = set()
+
+    def visit(definition: RegisterDefinition) -> None:
+        if definition.sources is None or definition.key in seen:
+            return
+        for source in definition.sources:
+            visit(_lookup_register(profile, source.key))
+        if definition.key not in seen:
+            seen.add(definition.key)
+            ordered.append(definition)
+
+    for definition in definitions:
+        visit(definition)
+    return tuple(ordered)
 
 
 def _leaf_addresses(definition: RegisterDefinition) -> tuple[int, ...]:
@@ -204,17 +230,6 @@ def _numeric_source_values(
     }
 
 
-def _measurement_for(
-    definition: RegisterDefinition,
-    decoded: Mapping[str, Measurement],
-    source_values: Mapping[str, float | int],
-) -> Measurement:
-    """Return a leaf or math measurement for one requested definition."""
-    if definition.sources is None:
-        return decoded[definition.key]
-    return decode_math(definition, source_values)
-
-
 def _read_batches(
     reader: RegisterReader,
     leaves: Sequence[RegisterDefinition],
@@ -253,20 +268,31 @@ def _decode_leaves(
 
 
 def _collect_measurements(
+    profile: DeviceProfile,
     definitions: Sequence[RegisterDefinition],
     decoded: Mapping[str, Measurement],
 ) -> tuple[Measurement, ...]:
     """Build measurements for definitions whose leaf data is available."""
-    source_values = _numeric_source_values(decoded)
-    return tuple(
-        _measurement_for(definition, decoded, source_values)
-        for definition in definitions
-        if definition.key in decoded
-        or (
-            definition.sources is not None
-            and all(source.key in decoded for source in definition.sources)
-        )
-    )
+    source_values = dict(_numeric_source_values(decoded))
+    computed: dict[str, Measurement] = {}
+    for math_definition in _ordered_math_definitions(profile, definitions):
+        assert math_definition.sources is not None
+        if not all(source.key in source_values for source in math_definition.sources):
+            continue
+        measurement = decode_math(math_definition, source_values)
+        computed[math_definition.key] = measurement
+        if isinstance(measurement.value, (int, float)) and not isinstance(
+            measurement.value, bool
+        ):
+            source_values[math_definition.key] = measurement.value
+
+    measurements: list[Measurement] = []
+    for definition in definitions:
+        if definition.key in decoded:
+            measurements.append(decoded[definition.key])
+        elif definition.key in computed:
+            measurements.append(computed[definition.key])
+    return tuple(measurements)
 
 
 def _resolve_partial_results(
@@ -310,7 +336,7 @@ def read_measurements(
     batch_values, errors = _read_batches(reader, leaves)
     decoded, decode_errors = _decode_leaves(leaves, batch_values)
     errors.extend(decode_errors)
-    measurements = _collect_measurements(definitions, decoded)
+    measurements = _collect_measurements(profile, definitions, decoded)
     return _resolve_partial_results(measurements, errors, on_error)
 
 

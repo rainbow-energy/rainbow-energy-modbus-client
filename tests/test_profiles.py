@@ -7,12 +7,16 @@ import pytest
 
 from factories import make_profile, make_register
 from rainbow_energy_modbus_client.profiles import (
+    MathSource,
     ProfileError,
+    SiteTotalDefinition,
+    SiteTotalSource,
     _validate_register_range,
     build_device_profile,
     keys_for_poll_group,
     load_profile,
     registers_with_aggregate,
+    site_total_source_keys,
 )
 
 _DELETE = object()
@@ -114,12 +118,51 @@ def test_load_profile_defaults_aggregate_to_none():
 
 
 def test_load_profile_rejects_unknown_aggregate():
-    """Reject aggregate values outside sum and mean."""
+    """Reject aggregate values outside the shared sum/mean/first set."""
     with pytest.raises(
         ProfileError,
         match="aggregate: .* is not one of",
     ):
         load_valid_profile(register_overrides={"aggregate": "max"})
+
+
+def test_load_profile_supports_first_aggregate_on_register():
+    """Allow register aggregate first (same modes as site_totals sources)."""
+    profile = load_valid_profile(register_overrides={"aggregate": "first"})
+
+    assert profile.registers[0].aggregate == "first"
+
+
+def test_build_device_profile_supports_mean_on_site_total_source():
+    """Allow site_totals sources to use mean like register aggregate."""
+    profile = build_device_profile(
+        {
+            "manufacturer": "Example Energy",
+            "model": "Example 8K",
+            "registers": [
+                {
+                    "key": "battery_soc",
+                    "name": "Battery SOC",
+                    "address": 184,
+                    "function": "holding",
+                    "data_type": "uint16",
+                    "scale": 1,
+                    "unit": "%",
+                    "access": "read",
+                },
+            ],
+            "site_totals": [
+                {
+                    "key": "site_soc",
+                    "name": "Site SOC",
+                    "unit": "%",
+                    "sources": [{"key": "battery_soc", "aggregate": "mean"}],
+                }
+            ],
+        }
+    )
+
+    assert profile.site_totals[0].sources[0].aggregate == "mean"
 
 
 def test_registers_with_aggregate_returns_flagged_registers():
@@ -135,6 +178,193 @@ def test_registers_with_aggregate_returns_flagged_registers():
     keyed = {register.key: register.aggregate for register in registers_with_aggregate(profile)}
 
     assert keyed == {"battery_soc": "mean", "pv_power": "sum"}
+
+
+def test_build_device_profile_supports_site_totals():
+    """Load profile-level site totals that compose register keys."""
+    profile = build_device_profile(
+        {
+            "manufacturer": "Example Energy",
+            "model": "Example 8K",
+            "registers": [
+                {
+                    "key": "essential_power",
+                    "name": "Essential Power",
+                    "address": 175,
+                    "function": "holding",
+                    "data_type": "int16",
+                    "scale": 1,
+                    "unit": "W",
+                    "access": "read",
+                },
+                {
+                    "key": "non_essential_power",
+                    "name": "Non Essential Power",
+                    "address": 172,
+                    "function": "holding",
+                    "data_type": "int16",
+                    "scale": 1,
+                    "unit": "W",
+                    "access": "read",
+                },
+            ],
+            "site_totals": [
+                {
+                    "key": "site_load_power",
+                    "name": "Site Load Power",
+                    "unit": "W",
+                    "sources": [
+                        {"key": "essential_power", "aggregate": "sum"},
+                        {"key": "non_essential_power", "aggregate": "first"},
+                    ],
+                }
+            ],
+        }
+    )
+
+    assert profile.site_totals == (
+        SiteTotalDefinition(
+            key="site_load_power",
+            name="Site Load Power",
+            unit="W",
+            sources=(
+                SiteTotalSource(key="essential_power", aggregate="sum"),
+                SiteTotalSource(key="non_essential_power", aggregate="first"),
+            ),
+        ),
+    )
+    assert site_total_source_keys(profile) == (
+        "essential_power",
+        "non_essential_power",
+    )
+
+
+def test_build_device_profile_rejects_unknown_site_total_source():
+    """Reject site totals that reference missing register keys."""
+    with pytest.raises(
+        ProfileError,
+        match="site_total site_load_power references unknown source key: missing",
+    ):
+        build_device_profile(
+            {
+                "manufacturer": "Example Energy",
+                "model": "Example 8K",
+                "registers": [
+                    {
+                        "key": "essential_power",
+                        "name": "Essential Power",
+                        "address": 175,
+                        "function": "holding",
+                        "data_type": "int16",
+                        "scale": 1,
+                        "unit": "W",
+                        "access": "read",
+                    },
+                ],
+                "site_totals": [
+                    {
+                        "key": "site_load_power",
+                        "name": "Site Load Power",
+                        "unit": "W",
+                        "sources": [{"key": "missing", "aggregate": "sum"}],
+                    }
+                ],
+            }
+        )
+
+
+def test_build_device_profile_rejects_duplicate_site_total_keys():
+    """Reject duplicate site_total keys ignoring letter case."""
+    with pytest.raises(ProfileError, match="duplicate site_total key: Site_Load_Power"):
+        build_device_profile(
+            {
+                "manufacturer": "Example Energy",
+                "model": "Example 8K",
+                "registers": [
+                    {
+                        "key": "essential_power",
+                        "name": "Essential Power",
+                        "address": 175,
+                        "function": "holding",
+                        "data_type": "int16",
+                        "scale": 1,
+                        "unit": "W",
+                        "access": "read",
+                    },
+                ],
+                "site_totals": [
+                    {
+                        "key": "site_load_power",
+                        "name": "Site Load Power",
+                        "unit": "W",
+                        "sources": [{"key": "essential_power", "aggregate": "sum"}],
+                    },
+                    {
+                        "key": "Site_Load_Power",
+                        "name": "Site Load Power Dup",
+                        "unit": "W",
+                        "sources": [{"key": "essential_power", "aggregate": "first"}],
+                    },
+                ],
+            }
+        )
+
+
+def test_build_device_profile_rejects_site_total_key_matching_register():
+    """Reject site_total keys that collide with a register key."""
+    with pytest.raises(
+        ProfileError,
+        match="site_total key conflicts with register key: essential_power",
+    ):
+        build_device_profile(
+            {
+                "manufacturer": "Example Energy",
+                "model": "Example 8K",
+                "registers": [
+                    {
+                        "key": "essential_power",
+                        "name": "Essential Power",
+                        "address": 175,
+                        "function": "holding",
+                        "data_type": "int16",
+                        "scale": 1,
+                        "unit": "W",
+                        "access": "read",
+                    },
+                ],
+                "site_totals": [
+                    {
+                        "key": "essential_power",
+                        "name": "Dup",
+                        "unit": "W",
+                        "sources": [{"key": "essential_power", "aggregate": "sum"}],
+                    }
+                ],
+            }
+        )
+
+
+def test_site_total_source_keys_dedupes_repeated_sources():
+    """Return each source key once when referenced multiple times."""
+    profile = make_profile(
+        registers=(make_register(key="essential_power", address=175),),
+        site_totals=(
+            SiteTotalDefinition(
+                key="site_a",
+                name="Site A",
+                unit="W",
+                sources=(SiteTotalSource(key="essential_power", aggregate="sum"),),
+            ),
+            SiteTotalDefinition(
+                key="site_b",
+                name="Site B",
+                unit="W",
+                sources=(SiteTotalSource(key="essential_power", aggregate="first"),),
+            ),
+        ),
+    )
+
+    assert site_total_source_keys(profile) == ("essential_power",)
 
 
 def test_load_profile_wraps_invalid_yaml():
@@ -724,8 +954,6 @@ def test_build_device_profile_rejects_protocol_with_non_unit_scale():
 
 def test_build_device_profile_supports_math_sources():
     """Allow a math register that combines other register keys."""
-    from rainbow_energy_modbus_client.profiles import MathSource
-
     profile = build_device_profile(
         {
             "manufacturer": "Example Energy",
@@ -798,11 +1026,54 @@ def test_build_device_profile_rejects_unknown_math_source():
         )
 
 
-def test_build_device_profile_rejects_math_sourcing_math():
-    """Reject nested math sources in the first version."""
+def test_build_device_profile_supports_math_sourcing_math():
+    """Allow a math register to source another math register."""
+    profile = build_device_profile(
+        {
+            "manufacturer": "Example Energy",
+            "model": "Example 8K",
+            "registers": [
+                {
+                    "key": "inverter_power",
+                    "name": "Inverter Power",
+                    "address": 175,
+                    "function": "holding",
+                    "data_type": "int16",
+                    "scale": 1,
+                    "unit": "W",
+                    "access": "read",
+                },
+                {
+                    "key": "essential_power",
+                    "name": "Essential Power",
+                    "data_type": "math",
+                    "unit": "W",
+                    "access": "read",
+                    "sources": [{"key": "inverter_power", "factor": 1}],
+                },
+                {
+                    "key": "site_load_power",
+                    "name": "Site Load Power",
+                    "data_type": "math",
+                    "unit": "W",
+                    "access": "read",
+                    "sources": [{"key": "essential_power", "factor": 1}],
+                },
+            ],
+        }
+    )
+
+    site_load = next(
+        register for register in profile.registers if register.key == "site_load_power"
+    )
+    assert site_load.sources == (MathSource(key="essential_power", factor=1.0),)
+
+
+def test_build_device_profile_rejects_cyclic_math_sources():
+    """Reject math registers that source each other in a cycle."""
     with pytest.raises(
         ProfileError,
-        match="math register total cannot source math register: essential_power",
+        match="cyclic math sources: left_power -> right_power -> left_power",
     ):
         build_device_profile(
             {
@@ -810,30 +1081,20 @@ def test_build_device_profile_rejects_math_sourcing_math():
                 "model": "Example 8K",
                 "registers": [
                     {
-                        "key": "inverter_power",
-                        "name": "Inverter Power",
-                        "address": 175,
-                        "function": "holding",
-                        "data_type": "int16",
-                        "scale": 1,
-                        "unit": "W",
-                        "access": "read",
-                    },
-                    {
-                        "key": "essential_power",
-                        "name": "Essential Power",
+                        "key": "left_power",
+                        "name": "Left Power",
                         "data_type": "math",
                         "unit": "W",
                         "access": "read",
-                        "sources": [{"key": "inverter_power", "factor": 1}],
+                        "sources": [{"key": "right_power", "factor": 1}],
                     },
                     {
-                        "key": "total",
-                        "name": "Total",
+                        "key": "right_power",
+                        "name": "Right Power",
                         "data_type": "math",
                         "unit": "W",
                         "access": "read",
-                        "sources": [{"key": "essential_power", "factor": 1}],
+                        "sources": [{"key": "left_power", "factor": 1}],
                     },
                 ],
             }
