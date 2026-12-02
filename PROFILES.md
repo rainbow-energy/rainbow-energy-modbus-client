@@ -45,6 +45,15 @@ model: SYNK-8K-SG05LP1
 registers:
   - key: battery_soc
     # ...
+site_totals:
+  - key: site_load_power
+    name: Site Load Power
+    unit: W
+    sources:
+      - key: essential_power
+        aggregate: sum
+      - key: non_essential_power
+        aggregate: first
 ```
 
 | Field | Required | Meaning |
@@ -52,8 +61,9 @@ registers:
 | `manufacturer` | yes | Non-empty string |
 | `model` | yes | Non-empty string |
 | `registers` | yes | Non-empty list of register definitions |
+| `site_totals` | no | Named site-wide totals composed across inverters (see [Site totals](#site-totals)) |
 
-Keys are unique case-insensitively (`Battery_SOC` and `battery_soc` conflict).
+Register keys are unique case-insensitively (`Battery_SOC` and `battery_soc` conflict).
 
 ## Register fields (common)
 
@@ -87,6 +97,41 @@ Also require `function`, `scale`, and exactly one of `address` or `addresses`:
 | `bits` | Required for `fault`; map 1-based bit index → label string |
 | `poll_group` | Optional; `live` (default) or `background`. Live keys are polled on the fast interval; background keys (settings, identity) on a slower one |
 | `aggregate` | Optional; `sum` or `mean`. When set, publishers include this key under a site `total` namespace across inverters (sum powers/energy; mean SoC). Omit to exclude from totals |
+
+## Site totals
+
+Optional top-level `site_totals` define **named site-wide values** the publisher
+computes after polling all inverters. They are published under
+`{mqtt.topic_prefix}/total/{key}` only (not per inverter).
+
+| Field | Meaning |
+|-------|---------|
+| `key` | Stable machine id (must not collide with a register key) |
+| `name` | Human-readable label |
+| `unit` | Engineering unit, or `""` when none |
+| `sources` | Non-empty list of `{key, aggregate}` |
+
+Each source `key` must name a register. `aggregate` is:
+
+- `sum` — add that register’s values across inverters in the poll cycle
+- `first` — take the value from the first inverter in publisher config order
+  that produced a numeric reading (put the CT-owning inverter first)
+
+Example: site load without double-counting a shared grid CT:
+
+```yaml
+site_totals:
+  - key: site_load_power
+    name: Site Load Power
+    unit: W
+    sources:
+      - key: essential_power
+        aggregate: sum
+      - key: non_essential_power
+        aggregate: first
+```
+
+Result: `sum(essential_power) + first(non_essential_power)`.
 
 Decode order for leaf registers: **bitmask → typed raw → options or binary or
 (scale then offset)**.
@@ -285,11 +330,13 @@ are decoded). No Modbus address of its own.
 
 Rules:
 
-- Each source `key` must exist and must not itself be `math` (no nesting yet).
+- Each source `key` must exist. Sources may be leaf registers or other `math`
+  keys (nested math). Cyclic math dependencies are rejected at profile load.
 - Result: `sum(source_value * factor)`, then `absolute`, then `no_negative`.
-- When reading a math key, Rainbow Energy Modbus Client expands sources, batches leaf Modbus reads,
-  then combines. Requesting a math key and a source key together reuses one
-  leaf read.
+  Nested math applies each intermediate key’s modifiers before the outer sum.
+- When reading a math key, Rainbow Energy Modbus Client expands sources to
+  leaf Modbus reads (recursively through nested math), then combines.
+  Requesting a math key and a source key together reuses one leaf read.
 
 ## Optional decode modifiers
 
@@ -379,7 +426,6 @@ Decoded `Measurement.value` types by feature:
 
 These appear in some community maps but are not expressible in Rainbow Energy Modbus Client today:
 
-- Nested math sources
 - Explicit binary `on` values (only nonzero-after-mask)
 
 Run `make check-profile PROFILE=path/to/file.yaml` while exploring those gaps.

@@ -333,6 +333,57 @@ def test_read_measurements_returns_math_and_source_without_reread():
     assert [item.value for item in measurements] == [1150, 1000]
 
 
+def test_read_measurements_expands_nested_math_with_intermediate_clamp():
+    """Read nested math via leaf registers and apply inner no_negative first."""
+    profile = make_profile(
+        registers=(
+            make_register(key="raw_power", address=100, data_type="int16"),
+            make_register(
+                key="clamped_power",
+                data_type="math",
+                no_negative=True,
+                sources=(MathSource(key="raw_power", factor=1),),
+            ),
+            make_register(
+                key="site_load_power",
+                data_type="math",
+                sources=(MathSource(key="clamped_power", factor=1),),
+            ),
+        )
+    )
+    reader = FakeReader(responses={100: (0xFFFB,)})  # int16 -5
+
+    measurements = read_measurements(reader, profile, ("site_load_power",))
+
+    assert reader.requests == [("holding", 100, 1)]
+    assert measurements[0].value == 0
+
+
+def test_read_measurements_skips_nested_math_when_leaf_read_fails():
+    """Omit nested math when a required leaf Modbus read fails."""
+    profile = make_profile(
+        registers=(
+            make_register(key="raw_power", address=100, data_type="int16"),
+            make_register(
+                key="clamped_power",
+                data_type="math",
+                sources=(MathSource(key="raw_power", factor=1),),
+            ),
+            make_register(
+                key="site_load_power",
+                data_type="math",
+                sources=(MathSource(key="clamped_power", factor=1),),
+            ),
+        )
+    )
+    reader = FakeReader(
+        errors={100: RegisterReadError("timeout reading holding registers")}
+    )
+
+    with pytest.raises(RegisterReadError, match="timeout"):
+        read_measurements(reader, profile, ("site_load_power",))
+
+
 # ---------------------------------------------------------------------------
 # Leaf decode helpers
 # ---------------------------------------------------------------------------

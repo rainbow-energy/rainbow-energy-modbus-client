@@ -315,6 +315,38 @@ _REGISTER_SCHEMA = {
         },
     ],
 }
+_SITE_TOTAL_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["key", "name", "unit", "sources"],
+    "properties": {
+        "key": _NON_EMPTY_STRING_SCHEMA,
+        "name": _NON_EMPTY_STRING_SCHEMA,
+        "unit": {
+            "type": "string",
+            "anyOf": [
+                {"const": ""},
+                {"pattern": r"\S"},
+            ],
+        },
+        "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["key", "aggregate"],
+                "properties": {
+                    "key": _NON_EMPTY_STRING_SCHEMA,
+                    "aggregate": {
+                        "type": "string",
+                        "enum": ["sum", "first"],
+                    },
+                },
+            },
+        },
+    },
+}
 _PROFILE_VALIDATOR = Draft202012Validator(
     {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -328,6 +360,11 @@ _PROFILE_VALIDATOR = Draft202012Validator(
                 "type": "array",
                 "minItems": 1,
                 "items": _REGISTER_SCHEMA,
+            },
+            "site_totals": {
+                "type": "array",
+                "minItems": 1,
+                "items": _SITE_TOTAL_SCHEMA,
             },
         },
     }
@@ -344,6 +381,24 @@ class MathSource:
 
     key: str
     factor: float
+
+
+@dataclass(frozen=True, slots=True)
+class SiteTotalSource:
+    """One register contribution to a site-level total."""
+
+    key: str
+    aggregate: str
+
+
+@dataclass(frozen=True, slots=True)
+class SiteTotalDefinition:
+    """Named site total composed from register keys across inverters."""
+
+    key: str
+    name: str
+    unit: str
+    sources: tuple[SiteTotalSource, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +438,7 @@ class DeviceProfile:
     manufacturer: str
     model: str
     registers: tuple[RegisterDefinition, ...]
+    site_totals: tuple[SiteTotalDefinition, ...] = ()
 
 
 def keys_for_poll_group(profile: DeviceProfile, poll_group: str) -> tuple[str, ...]:
@@ -399,6 +455,19 @@ def registers_with_aggregate(profile: DeviceProfile) -> tuple[RegisterDefinition
     return tuple(
         register for register in profile.registers if register.aggregate is not None
     )
+
+
+def site_total_source_keys(profile: DeviceProfile) -> tuple[str, ...]:
+    """Return unique register keys referenced by site_totals, in order."""
+    seen: set[str] = set()
+    keys: list[str] = []
+    for site_total in profile.site_totals:
+        for source in site_total.sources:
+            if source.key in seen:
+                continue
+            seen.add(source.key)
+            keys.append(source.key)
+    return tuple(keys)
 
 
 def _schema_error(scope: str, error: ValidationError) -> ProfileError:
@@ -495,23 +564,58 @@ def _load_register(index: int, register_data: Mapping) -> RegisterDefinition:
 
 
 def _validate_math_sources(registers: tuple[RegisterDefinition, ...]) -> None:
-    """Ensure math sources reference existing non-math registers."""
+    """Ensure math sources exist and do not form dependency cycles."""
     by_key = {register.key: register for register in registers}
-    for register in registers:
+    _validate_math_source_exists(by_key)
+    _validate_math_source_cycles(by_key)
+
+
+def _validate_math_source_exists(
+    by_key: Mapping[str, RegisterDefinition],
+) -> None:
+    """Reject math sources that do not name a register in the profile."""
+    for register in by_key.values():
         if register.sources is None:
             continue
         for source in register.sources:
-            target = by_key.get(source.key)
-            if target is None:
+            if source.key not in by_key:
                 raise ProfileError(
                     f"math register {register.key} references unknown "
                     f"source key: {source.key}"
                 )
-            if target.data_type == "math":
-                raise ProfileError(
-                    f"math register {register.key} cannot source math "
-                    f"register: {source.key}"
-                )
+
+
+def _validate_math_source_cycles(
+    by_key: Mapping[str, RegisterDefinition],
+) -> None:
+    """Reject cyclic math → math dependency chains."""
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    stack: list[str] = []
+
+    def visit(key: str) -> None:
+        if key in visited:
+            return
+        register = by_key[key]
+        if register.sources is None:
+            visited.add(key)
+            return
+        if key in visiting:
+            cycle_start = stack.index(key)
+            cycle = stack[cycle_start:] + [key]
+            raise ProfileError(
+                "cyclic math sources: " + " -> ".join(cycle)
+            )
+        visiting.add(key)
+        stack.append(key)
+        for source in register.sources:
+            visit(source.key)
+        stack.pop()
+        visiting.remove(key)
+        visited.add(key)
+
+    for key in by_key:
+        visit(key)
 
 
 def _validate_unique_keys(registers: tuple[RegisterDefinition, ...]) -> None:
@@ -566,6 +670,57 @@ def _load_registers(registers_data: list[Mapping]) -> tuple[RegisterDefinition, 
     return registers
 
 
+def _load_site_total(site_total_data: Mapping) -> SiteTotalDefinition:
+    """Load one site-total definition from validated YAML data."""
+    return SiteTotalDefinition(
+        key=site_total_data["key"],
+        name=site_total_data["name"],
+        unit=site_total_data["unit"],
+        sources=tuple(
+            SiteTotalSource(key=source["key"], aggregate=source["aggregate"])
+            for source in site_total_data["sources"]
+        ),
+    )
+
+
+def _validate_site_totals(
+    registers: tuple[RegisterDefinition, ...],
+    site_totals: tuple[SiteTotalDefinition, ...],
+) -> None:
+    """Ensure site totals name unique keys and reference existing registers."""
+    register_keys = {register.key.casefold(): register.key for register in registers}
+    seen_keys: set[str] = set()
+    for site_total in site_totals:
+        normalized = site_total.key.casefold()
+        if normalized in seen_keys:
+            raise ProfileError(f"duplicate site_total key: {site_total.key}")
+        if normalized in register_keys:
+            raise ProfileError(
+                f"site_total key conflicts with register key: {site_total.key}"
+            )
+        seen_keys.add(normalized)
+        for source in site_total.sources:
+            if source.key.casefold() not in register_keys:
+                raise ProfileError(
+                    f"site_total {site_total.key} references unknown "
+                    f"source key: {source.key}"
+                )
+
+
+def _load_site_totals(
+    site_totals_data: list[Mapping] | None,
+    registers: tuple[RegisterDefinition, ...],
+) -> tuple[SiteTotalDefinition, ...]:
+    """Load and validate optional site_totals from the profile."""
+    if not site_totals_data:
+        return ()
+    site_totals = tuple(
+        _load_site_total(site_total_data) for site_total_data in site_totals_data
+    )
+    _validate_site_totals(registers, site_totals)
+    return site_totals
+
+
 def build_device_profile(profile_data: object) -> DeviceProfile:
     """Validate parsed profile data and build a device profile."""
     try:
@@ -573,11 +728,17 @@ def build_device_profile(profile_data: object) -> DeviceProfile:
     except ValidationError as error:
         raise _schema_error("profile", error) from error
     profile_mapping = cast(Mapping, profile_data)
+    registers = _load_registers(cast(list[Mapping], profile_mapping["registers"]))
+    site_totals = _load_site_totals(
+        cast(list[Mapping] | None, profile_mapping.get("site_totals")),
+        registers,
+    )
 
     return DeviceProfile(
         manufacturer=profile_mapping["manufacturer"],
         model=profile_mapping["model"],
-        registers=_load_registers(cast(list[Mapping], profile_mapping["registers"])),
+        registers=registers,
+        site_totals=site_totals,
     )
 
 
