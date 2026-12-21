@@ -262,9 +262,11 @@ or `binary`.
 ### `time`
 
 One word packed as `hours * 100 + minutes` (SunSynk style), decoded
-as `"H:MM"` (`830` → `"8:30"`). Hours wrap with `% 24`. Minutes `>= 60` raise a
-decode error. Require `scale: 1`. No `bitmask`, `offset`, `options`, or
-`binary`.
+as `"HH:MM:SS"` (`830` → `"08:30:00"`, `0` → `"00:00:00"`). Hours wrap with
+`% 24`. Minutes `>= 60` raise a decode error. Writes accept `"HH:MM:SS"`
+(validating seconds `0`–`59` and dropping them when packing) as well as
+`"H:MM"` / `"HH:MM"`. Require `scale: 1`. No `bitmask`, `offset`, `options`,
+or `binary`.
 
 ```yaml
   - key: prog1_time
@@ -390,9 +392,13 @@ than zero.
 address if their masks do **not** overlap.
 
 ```yaml
-  - key: prog1_charge
+  - key: prog1_grid_charge
     address: 274
-    bitmask: 0x03
+    bitmask: 0x01
+    # ...
+  - key: prog1_gen_charge
+    address: 274
+    bitmask: 0x02
     # ...
   - key: prog1_mode
     address: 274

@@ -131,18 +131,25 @@ _MAX_SECOND = 59
 def validate_time_value(
     definition: RegisterDefinition, value: object
 ) -> tuple[int, int]:
-    """Parse and range-check an H:MM or HH:MM clock string."""
+    """Parse and range-check an H:MM, HH:MM, or HH:MM:SS clock string."""
     if not isinstance(value, str):
         raise ValidationError(f"time requires a string for {definition.key}")
+    parts = value.split(":")
+    if len(parts) not in (2, 3):
+        raise ValidationError(f"invalid time for {definition.key}: {value!r}")
     try:
-        hour_text, minute_text = value.split(":", 1)
-        hours = int(hour_text)
-        minutes = int(minute_text)
+        hours = int(parts[0])
+        minutes = int(parts[1])
+        seconds = int(parts[2]) if len(parts) == 3 else 0
     except ValueError as error:
         raise ValidationError(
             f"invalid time for {definition.key}: {value!r}"
         ) from error
-    if not (0 <= hours < _HOURS_PER_DAY and 0 <= minutes < _MINUTES_PER_HOUR):
+    if not (
+        0 <= hours < _HOURS_PER_DAY
+        and 0 <= minutes < _MINUTES_PER_HOUR
+        and 0 <= seconds <= _MAX_SECOND
+    ):
         raise ValidationError(f"invalid time for {definition.key}: {value!r}")
     return hours, minutes
 

@@ -81,7 +81,7 @@ def _encode_binary(definition: RegisterDefinition, value: object) -> int:
 
 
 def _encode_time(definition: RegisterDefinition, value: object) -> int:
-    """Encode an H:MM or HH:MM clock string as HHMM-packed minutes."""
+    """Encode an H:MM, HH:MM, or HH:MM:SS clock string as HHMM-packed minutes."""
     try:
         hours, minutes = validate_time_value(definition, value)
     except ValidationError as error:
