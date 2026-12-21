@@ -201,10 +201,12 @@ def test_encode_binary_rejects_non_bool():
 
 
 def test_encode_time_hhmm():
-    """Encode an H:MM clock string as HHMM-packed minutes."""
+    """Encode H:MM, HH:MM, and HH:MM:SS clock strings as HHMM-packed minutes."""
     definition = make_register(data_type="time", access="write")
 
     assert encode_register(definition, "1:30") == (130,)
+    assert encode_register(definition, "02:00:00") == (200,)
+    assert encode_register(definition, "23:45:30") == (2345,)
 
 
 def test_encode_time_rejects_non_string():

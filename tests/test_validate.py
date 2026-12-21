@@ -113,10 +113,28 @@ def test_validate_options_value_rejects_unknown_label():
         validate_options_value(definition, "Nope")
 
 
+def test_validate_time_value_accepts_hhmmss():
+    """Accept HH:MM:SS clock strings and return (hours, minutes)."""
+    assert validate_time_value(make_register(data_type="time"), "02:00:00") == (2, 0)
+    assert validate_time_value(make_register(data_type="time"), "23:59:59") == (23, 59)
+
+
 def test_validate_time_value_rejects_out_of_range():
-    """Reject clock strings with invalid hour or minute."""
+    """Reject clock strings with invalid hour, minute, or second."""
     with pytest.raises(ValidationError, match="invalid time"):
         validate_time_value(make_register(data_type="time"), "25:00")
+    with pytest.raises(ValidationError, match="invalid time"):
+        validate_time_value(make_register(data_type="time"), "02:00:60")
+    with pytest.raises(ValidationError, match="invalid time"):
+        validate_time_value(make_register(data_type="time"), "02:00:-1")
+
+
+def test_validate_time_value_rejects_extra_colons_and_non_digits():
+    """Reject malformed time strings with extra colons or non-numeric parts."""
+    with pytest.raises(ValidationError, match="invalid time"):
+        validate_time_value(make_register(data_type="time"), "02:00:00:00")
+    with pytest.raises(ValidationError, match="invalid time"):
+        validate_time_value(make_register(data_type="time"), "02:xx")
 
 
 def test_validate_datetime_value_rejects_invalid_format():

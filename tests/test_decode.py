@@ -214,10 +214,11 @@ def test_decode_protocol_version_bounds():
 
 
 def test_decode_time_as_clock_string():
-    """Decode a packed time register as H:MM."""
+    """Decode a packed time register as HH:MM:SS."""
     definition = make_register(data_type="time")
 
-    assert decode_register(definition, values=(830,)).value == "8:30"
+    assert decode_register(definition, values=(830,)).value == "08:30:00"
+    assert decode_register(definition, values=(0,)).value == "00:00:00"
 
 
 def test_decode_time_rejects_invalid_minutes():

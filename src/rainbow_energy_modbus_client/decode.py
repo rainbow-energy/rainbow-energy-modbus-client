@@ -113,14 +113,14 @@ def _decode_protocol(values: Sequence[int]) -> str:
 
 
 def _decode_time(definition: RegisterDefinition, values: Sequence[int]) -> str:
-    """Decode HHMM-packed minutes into a clock string."""
+    """Decode HHMM-packed minutes into an HH:MM:SS clock string."""
     raw = values[0]
     hours, minutes = divmod(raw, _HHMM_FACTOR)
     if minutes >= _MINUTES_PER_HOUR:
         raise DecodeError(
             f"invalid time minutes for {definition.key}: {raw}"
         )
-    return f"{hours % _HOURS_PER_DAY}:{minutes:02d}"
+    return f"{hours % _HOURS_PER_DAY:02d}:{minutes:02d}:00"
 
 
 def _decode_datetime(
